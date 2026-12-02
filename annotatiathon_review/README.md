@@ -59,3 +59,37 @@ The default view uses a fixed head crop covering the whole 30-frame block. Switc
 Slow, moderate and fast categories are dataset-relative tertiles of the 75th percentile of per-transition median visible-landmark displacement divided by the median maximum bounding-box dimension. At least two landmarks must be visible in both frames of a transition; fewer than 15 eligible transitions gives unknown. Ties are kept together. The ranking is apparent motion per extracted frame, not physical speed: camera movement, annotation jumps and differing frame rates/sampling intervals can affect it. Do not automatically accept or reject by category. The exported manifest records the score/category for each reviewed block.
 
 Diverse sources first prioritizes species with fewer reviewed blocks, then videos with fewer accepted and reviewed blocks. With Extend accepted clips enabled, the next contiguous pending block in the current filtered queue is preferred until the accepted run reaches 90 frames; longer runs remain allowed. Switch to consecutive source order if needed. S skips without making a decision. A/R saves and advances within the active filters. For a first balanced evaluation set, review a fixed quota of independent source videos in each category and then expand adjacent accepted runs; record all rejections and never choose clips by the evaluated models' performance. Inspect boundaries between merged blocks as well as within each block.
+
+
+## Offline refinement (prepare before review)
+
+Use a separate Windows Conda environment. No Bird_HKE / CUDA dependencies are needed.
+
+```powershell
+conda create -n birdgaze-refinement python=3.10 pip -y
+conda activate birdgaze-refinement
+python -m pip install -r annotatiathon_review/requirements-refinement.txt
+python -m unittest annotatiathon_review.test_review annotatiathon_review.test_motion annotatiathon_review.test_refinement -v
+python -m annotatiathon_review.prepare_refinement --dataset "E:\Annotatiathon 2026\BirdGaze_Annotatiathon_2026" --workers 4
+```
+
+If the environment already exists, just activate it and install the listed requirements. Use the same --frames-root option as the review app if required. Preprocessing streams frame pairs, groups adjacent eligible 30-frame blocks by source video, and reports progress. It does not smooth across missing frames, distinct source videos or excluded remainders. The output folder is published only after the entire pass finishes successfully. Choose --output for a new immutable version instead of overwriting an existing version.
+
+```text
+BirdGaze_Annotatiathon_2026/
+    annot/
+        ebird.json                  # untouched original
+        nabirds.json                # untouched original
+    annot_refined/
+        ebird_eye_corrected.json    # eye identity proposals only
+        ebird.json                  # eye-corrected + temporal proposals
+        refinement_manifest.json    # checksums, parameters, flags, per-landmark provenance
+    images/
+    video_review/
+```
+
+The refinement first detects relative eye-identity reversals using bidirectional Lucas-Kanade tracks, with a conservative bounded-run rule. It swaps coordinates and corresponding visibility/validity metadata together. A consistently wrong eye identity or an unsupported reversal cannot be automatically established from temporal information; ambiguous cases remain flagged. No left/right rule uses image x-coordinate. Next, visible points receive small local corrections only when both adjacent image-motion predictions agree. Occluded points receive a partial correction only for short bracketed intervals with at least two flow-supported visible anchors and consistent forward/backward similarity propagation. Unreliable intervals remain unchanged and are marked uncertain. No visibility is promoted to visible because of inference.
+
+The app automatically loads the adjacent folder and checks the raw annotation hash, ordering and refined artifact hashes. It does not perform smoothing during playback. Use --refined-dir to select an alternative precomputed version. Raw / Eye-label corrected / Refined / Raw + refined views are available. A accepts raw; F accepts refined. Both views must be inspected as appropriate; flagged refinements must be displayed while paused and explicitly acknowledged. Old raw approvals are not retroactively refined approvals. Export keeps all three references and records which blocks were actually reviewed in the specific refined version.
+
+The method and constants in refinement.py are provisional and must be calibrated on separate development sequences before final test-set use. Occluded coordinates remain inferred or uncertain, even after visual acceptance. Use independently checked visible landmarks for primary temporal metrics; keep raw spatial results, report refined sensitivity results and validate corrections against independent human reannotations. Image-motion evidence is not infallible, especially on very small heads, blur, occlusions and rotations. Never select refinement parameters or clips based on the nine evaluated models' performance.

@@ -14,7 +14,7 @@ import numpy as np
 VERSION = "visibility-flow-v1"
 EYES = (1, 2)
 PARAMS = {
-    "flow_fb_px": 1.5, "flow_patch": 15, "flow_levels": 3,
+    "flow_fb_px": 1.5, "flow_patch": 15, "flow_levels": 3, "flow_crop_margin_px": 128,
     "eye_margin_fraction": 0.06, "eye_match_fraction": 0.12,
     "visible_agreement_fraction": 0.06, "visible_max_fraction": 0.08,
     "visible_blend": 0.4, "occlusion_max_frames": 12,
@@ -101,8 +101,31 @@ def image_tracks(frames):
         sizes.append((gray.shape[1],gray.shape[0]))
         if i and prev.shape == gray.shape:
             a, b = frames[i-1]["row"], frame["row"]
-            fwd[i-1] = lk(prev, gray, np.asarray(a["joints"],float), vis(a))
-            bwd[i-1] = lk(gray, prev, np.asarray(b["joints"],float), vis(b))
+            pa,pb = np.asarray(a["joints"],float),np.asarray(b["joints"],float)
+            va,vb = vis(a),vis(b)
+            # Fixed crop shared by the two frames, with full-resolution pixels,
+            # including both annotated positions and pyramid search margins.
+            # This accelerates LK without imposing a motion-following warp.
+            points = np.concatenate((pa[va>0],pb[vb>0]))
+            if len(points):
+                h,w = gray.shape
+                margin = PARAMS["flow_crop_margin_px"]
+                low = np.maximum(0,np.floor(points.min(axis=0)-margin)).astype(int)
+                high = np.minimum([w,h],np.ceil(points.max(axis=0)+margin+1)).astype(int)
+                x,y = low
+                X,Y = high
+                if X-x>=32 and Y-y>=32:
+                    offset = np.asarray([x,y],float)
+                    fwd[i-1] = lk(prev[y:Y,x:X],gray[y:Y,x:X],pa-offset,va)+offset
+                    bwd[i-1] = lk(gray[y:Y,x:X],prev[y:Y,x:X],pb-offset,vb)+offset
+                    continue_frame = False
+                else:
+                    continue_frame = True
+            else:
+                continue_frame = True
+            if continue_frame:
+                fwd[i-1] = lk(prev,gray,pa,va)
+                bwd[i-1] = lk(gray,prev,pb,vb)
         prev = gray
     return fwd, bwd, sizes
 
