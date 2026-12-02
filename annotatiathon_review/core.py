@@ -200,6 +200,7 @@ def export_runs(output, clips, decisions, dataset_hash):
                      "source_directory": run["directory"], "first_frame": run["start"],
                      "last_frame": run["end"], "frame_count": len(rows),
                      "review_blocks": [c["id"] for c in run["clips"]],
+                     "block_motion": [{"id": c["id"], "motion": c.get("motion")} for c in run["clips"]],
                      "annotation": f"{folder_name}/annot/{folder_name}.json",
                      "frames_directory": f"{folder_name}/frames",
                      "fps": None, "frames": mapping}

@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
 from .core import FrameResolver, build_candidates, accepted_runs, atomic_json, export_runs
+from .motion import classify_motion
 
 
 class Review:
@@ -28,6 +29,7 @@ class Review:
             raise ValueError("ebird.json must be a BirdGaze annotation list")
         print(f"Indexing {len(rows):,} source annotations...", flush=True)
         self.clips, self.issues = build_candidates(rows, FrameResolver(dataset, frames_root).resolve)
+        self.motion = classify_motion(self.clips)
         self.by_id = {c["id"]: c for c in self.clips}
         self.state = Path(state).resolve()
         self.output = Path(output).resolve()
@@ -48,11 +50,11 @@ class Review:
     def summary(self):
         with self.lock:
             runs = accepted_runs(self.clips, self.decisions)
-            return {"clips": [{**{k: c[k] for k in ("id", "video", "directory", "start", "end")},
+            return {"clips": [{**{k: c[k] for k in ("id", "video_id", "video", "directory", "start", "end", "motion")},
                                "status": self.decisions.get(c["id"], {}).get("status", "pending"),
                                "reason": self.decisions.get(c["id"], {}).get("reason", "")}
                               for c in self.clips],
-                    "issues": self.issues, "accepted_runs": len(runs),
+                    "issues": self.issues, "motion": self.motion, "accepted_runs": len(runs),
                     "accepted_frames": sum(r["end"] - r["start"] + 1 for r in runs),
                     "token": self.token}
 
