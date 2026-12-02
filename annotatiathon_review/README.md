@@ -51,3 +51,11 @@ Annotation values and original image identifiers are preserved; the manifest map
 ```bash
 python -m unittest annotatiathon_review.test_review -v
 ```
+
+## Fast review and movement stratification
+
+The default view uses a fixed head crop covering the whole 30-frame block. Switch to bird or full-frame view, drag to pan, or use the slider/mouse wheel to zoom further. Cropping is for display only, and the original frame and coordinates are preserved. Press Z to switch head/full view. All landmarks must be inside the displayed region for a frame to count as viewed. Autoplay runs at a configurable review rate (default 15 fps); this is not the original video frame rate.
+
+Slow, moderate and fast categories are dataset-relative tertiles of the 75th percentile of per-transition median visible-landmark displacement divided by the median maximum bounding-box dimension. At least two landmarks must be visible in both frames of a transition; fewer than 15 eligible transitions gives unknown. Ties are kept together. The ranking is apparent motion per extracted frame, not physical speed: camera movement, annotation jumps and differing frame rates/sampling intervals can affect it. Do not automatically accept or reject by category. The exported manifest records the score/category for each reviewed block.
+
+Diverse sources first prioritizes species with fewer reviewed blocks, then videos with fewer accepted and reviewed blocks. With Extend accepted clips enabled, the next contiguous pending block in the current filtered queue is preferred until the accepted run reaches 90 frames; longer runs remain allowed. Switch to consecutive source order if needed. S skips without making a decision. A/R saves and advances within the active filters. For a first balanced evaluation set, review a fixed quota of independent source videos in each category and then expand adjacent accepted runs; record all rejections and never choose clips by the evaluated models' performance. Inspect boundaries between merged blocks as well as within each block.
