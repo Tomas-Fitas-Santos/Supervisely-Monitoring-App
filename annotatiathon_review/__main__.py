@@ -16,10 +16,11 @@ from urllib.parse import urlparse, parse_qs
 
 from .core import FrameResolver, build_candidates, accepted_runs, atomic_json, export_runs
 from .motion import classify_motion
+from .refined_data import load_refinement
 
 
 class Review:
-    def __init__(self, dataset, frames_root, state, output):
+    def __init__(self, dataset, frames_root, state, output, refined_dir=None):
         self.dataset = Path(dataset).resolve()
         annotation = self.dataset / "annot" / "ebird.json"
         raw = annotation.read_bytes()
@@ -29,6 +30,18 @@ class Review:
             raise ValueError("ebird.json must be a BirdGaze annotation list")
         print(f"Indexing {len(rows):,} source annotations...", flush=True)
         self.clips, self.issues = build_candidates(rows, FrameResolver(dataset, frames_root).resolve)
+        self.refinement = load_refinement(refined_dir or self.dataset / "annot_refined", rows, self.digest)
+        row_index = {id(row): i for i,row in enumerate(rows)}
+        if self.refinement:
+            for clip in self.clips:
+                for frame in clip["frames"]:
+                    i = row_index[id(frame["row"])]
+                    info = self.refinement["manifest"]["frames"].get(str(i))
+                    if info is None:
+                        raise ValueError(f"Refinement missing for eligible frame: {frame['row']['image']}")
+                    frame["eye_row"] = self.refinement["eye"][i]
+                    frame["refined_row"] = self.refinement["refined"][i]
+                    frame["refinement_info"] = info
         self.motion = classify_motion(self.clips)
         self.by_id = {c["id"]: c for c in self.clips}
         self.state = Path(state).resolve()
@@ -52,28 +65,45 @@ class Review:
             runs = accepted_runs(self.clips, self.decisions)
             return {"clips": [{**{k: c[k] for k in ("id", "video_id", "video", "directory", "start", "end", "motion")},
                                "status": self.decisions.get(c["id"], {}).get("status", "pending"),
-                               "reason": self.decisions.get(c["id"], {}).get("reason", "")}
+                               "reason": self.decisions.get(c["id"], {}).get("reason", ""),
+                               "reference": self.decisions.get(c["id"], {}).get("reference", "raw"),
+                               "refined_reviewed": bool(self.refinement and self.decisions.get(c["id"], {}).get("refined_sha256") == self.refinement["manifest"]["refined_sha256"] and self.decisions.get(c["id"], {}).get("status") == "accepted"),
+                               "flagged_frames": sum(bool(f.get("refinement_info", {}).get("flags")) for f in c["frames"])}
                               for c in self.clips],
                     "issues": self.issues, "motion": self.motion, "accepted_runs": len(runs),
                     "accepted_frames": sum(r["end"] - r["start"] + 1 for r in runs),
+                    "refinement": ({k:self.refinement["manifest"][k] for k in ("version","refined_sha256","method_status","counts")} if self.refinement else None),
                     "token": self.token}
 
     def detail(self, cid):
         clip = self.by_id[cid]
         return {"id": cid, "frames": [{"index": f["index"],
             "joints": f["row"]["joints"], "vis": f["row"]["joints_vis"],
-            "bbox": f["row"]["bbox"]} for f in clip["frames"]]}
+            "bbox": f["row"]["bbox"],
+            **({"eye_joints": f["eye_row"]["joints"], "eye_vis": f["eye_row"]["joints_vis"],
+                "refined_joints": f["refined_row"]["joints"], "refined_vis": f["refined_row"]["joints_vis"],
+                "refinement": f["refinement_info"]} if self.refinement else {})} for f in clip["frames"]]}
 
-    def decide(self, cid, status, reason):
+    def decide(self, cid, status, reason, reference='raw', flags_checked=False):
         if cid not in self.by_id or status not in {"accepted", "rejected", "pending"}:
             raise ValueError("Invalid decision")
+        if reference not in {"raw","refined"}:
+            raise ValueError("Invalid annotation reference")
+        if status == "accepted" and reference == "refined":
+            if not self.refinement:
+                raise ValueError("Prepare refined annotations first")
+            if any(f["refinement_info"]["flags"] for f in self.by_id[cid]["frames"]) and not flags_checked:
+                raise ValueError("Inspect and acknowledge flagged frames before accepting the refined reference")
         with self.lock:
             next_decisions = dict(self.decisions)
             if status == "pending":
                 next_decisions.pop(cid, None)
             else:
                 next_decisions[cid] = {"status": status, "reason": str(reason)[:2000],
+                    "reference": reference, "flags_checked": bool(flags_checked),
                     "reviewed_at_utc": datetime.now(timezone.utc).isoformat()}
+                if status == "accepted" and reference == "refined":
+                    next_decisions[cid]["refined_sha256"] = self.refinement["manifest"]["refined_sha256"]
             atomic_json(self.state, {"fingerprint": self.fingerprint,
                          "annotation_sha256": self.digest, "decisions": next_decisions})
             self.decisions = next_decisions
@@ -127,10 +157,10 @@ def handler_for(review):
                     raise ValueError("Invalid request length")
                 data = json.loads(self.rfile.read(length))
                 if self.path == "/api/decision":
-                    self.reply(review.decide(data["id"], data["status"], data.get("reason", "")))
+                    self.reply(review.decide(data["id"], data["status"], data.get("reason", ""), data.get("reference","raw"), data.get("flags_checked",False)))
                 elif self.path == "/api/export":
                     with review.lock:
-                        self.reply(export_runs(review.output, review.clips, review.decisions, review.digest))
+                        self.reply(export_runs(review.output, review.clips, review.decisions, review.digest, review.refinement["manifest"] if review.refinement else None))
                 else:
                     self.reply({"error": "Not found"}, 404)
             except (KeyError, ValueError, OSError, TypeError) as exc:
@@ -148,12 +178,13 @@ def main():
     parser.add_argument("--frames-root", type=Path, help="Optional original source frames root")
     parser.add_argument("--state", type=Path, help="Persistent review decisions JSON")
     parser.add_argument("--output", type=Path, help="Export root")
+    parser.add_argument("--refined-dir", type=Path, help="Precomputed refinement folder (default: dataset/annot_refined)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
     state = args.state or args.dataset / "video_review" / "decisions.json"
     output = args.output or args.dataset / "video_review" / "accepted"
-    review = Review(args.dataset, args.frames_root, state, output)
+    review = Review(args.dataset, args.frames_root, state, output, args.refined_dir)
     with ThreadingHTTPServer(("127.0.0.1", args.port), handler_for(review)) as server:
         url = f"http://127.0.0.1:{server.server_port}"
         print(f"Open {url}\nReview decisions: {state}\nExports: {output}", flush=True)

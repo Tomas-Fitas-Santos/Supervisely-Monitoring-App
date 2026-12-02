@@ -164,7 +164,7 @@ def accepted_runs(clips, decisions):
     return runs
 
 
-def export_runs(output, clips, decisions, dataset_hash):
+def export_runs(output, clips, decisions, dataset_hash, refinement_manifest=None):
     """Write an immutable export snapshot; original frames/rows remain untouched."""
     runs = accepted_runs(clips, decisions)
     if not runs:
@@ -182,6 +182,7 @@ def export_runs(output, clips, decisions, dataset_hash):
             frames_dir = folder / "frames"
             frames_dir.mkdir(parents=True)
             rows, mapping = [], []
+            eye_rows, refined_rows, refinement_rows = [], [], []
             for clip in run["clips"]:
                 for frame in clip["frames"]:
                     source = Path(frame["path"])
@@ -190,6 +191,10 @@ def export_runs(output, clips, decisions, dataset_hash):
                         raise ValueError("Duplicate output frame name")
                     shutil.copy2(source, dest)
                     rows.append(frame["row"])
+                    if refinement_manifest:
+                        eye_rows.append(frame["eye_row"])
+                        refined_rows.append(frame["refined_row"])
+                        refinement_rows.append({"frame_index": frame["index"], **frame["refinement_info"]})
                     mapping.append({"frame_index": frame["index"], "source": str(source),
                                     "exported_image": f"frames/{source.name}"})
             if len(rows) != run["end"] - run["start"] + 1:
@@ -204,11 +209,28 @@ def export_runs(output, clips, decisions, dataset_hash):
                      "annotation": f"{folder_name}/annot/{folder_name}.json",
                      "frames_directory": f"{folder_name}/frames",
                      "fps": None, "frames": mapping}
+            if refinement_manifest:
+                eye_file = folder / "annot_eye_corrected" / f"{folder_name}.json"
+                refined_file = folder / "annot_refined" / f"{folder_name}.json"
+                atomic_json(eye_file, eye_rows)
+                atomic_json(refined_file, refined_rows)
+                atomic_json(folder/"refinement_frames.json",refinement_rows)
+                entry["eye_corrected_annotation"] = eye_file.relative_to(stage).as_posix()
+                entry["refined_annotation"] = refined_file.relative_to(stage).as_posix()
+                entry["refinement_frames"] = f"{folder_name}/refinement_frames.json"
+                entry["refined_reviewed_blocks"] = [c["id"] for c in run["clips"]
+                    if decisions[c["id"]].get("reference")=="refined"
+                    and decisions[c["id"]].get("refined_sha256")==refinement_manifest["refined_sha256"]]
+                entry["all_blocks_refined_reviewed"] = len(entry["refined_reviewed_blocks"])==len(run["clips"])
+                entry["refinement_version"] = refinement_manifest["version"]
+                entry["refinement_sha256"] = refinement_manifest["refined_sha256"]
             atomic_json(folder / "manifest.json", entry)
             manifest.append(entry)
         atomic_json(stage / "manifest.json", {"annotation_sha256": dataset_hash,
                     "clip_count": len(manifest), "frame_count": sum(e["frame_count"] for e in manifest),
                     "clips": manifest})
+        if refinement_manifest:
+            atomic_json(stage/"refinement_method.json",{k:v for k,v in refinement_manifest.items() if k!="frames"})
         atomic_json(stage / "review_decisions.json", decisions)
         stage.rename(target)
     except BaseException:
